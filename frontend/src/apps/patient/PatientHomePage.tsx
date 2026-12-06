@@ -49,6 +49,7 @@ export function PatientHomePage() {
   const [gpsStatus, setGpsStatus] = useState<string>("Location not yet shared this session.");
   const [currentCoords, setCurrentCoords] = useState<{ lat: number; lng: number } | null>(null);
   const pendingEventIdRef = useRef<string | null>(null);
+  const autoGpsAttemptedRef = useRef<boolean>(false);
 
   const loadData = useCallback(async () => {
     try {
@@ -72,6 +73,54 @@ export function PatientHomePage() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (autoGpsAttemptedRef.current) return;
+    autoGpsAttemptedRef.current = true;
+    if (!("geolocation" in navigator)) return;
+
+    const tryAutoSync = () => {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const coords = {
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            accuracy: pos.coords.accuracy,
+          };
+          setCurrentCoords({ lat: coords.lat, lng: coords.lng });
+          setGpsStatus(`GPS acquired (±${Math.round(coords.accuracy)}m) and synced.`);
+          void reportPatientLocation({
+            lat: coords.lat,
+            lng: coords.lng,
+            accuracy_m: coords.accuracy,
+          }).catch(() => undefined);
+        },
+        (geoErr) => {
+          if (geoErr.code === geoErr.PERMISSION_DENIED) {
+            setGpsStatus("Location permission denied. Fallback address will be used if set.");
+          }
+        },
+        { enableHighAccuracy: true, timeout: 6000, maximumAge: 30000 },
+      );
+    };
+
+    if ("permissions" in navigator && typeof navigator.permissions.query === "function") {
+      navigator.permissions
+        .query({ name: "geolocation" })
+        .then((perm) => {
+          if (perm.state === "denied") {
+            setGpsStatus("Location permission denied. Fallback address will be used if set.");
+            return;
+          }
+          tryAutoSync();
+        })
+        .catch(() => {
+          tryAutoSync();
+        });
+    } else {
+      tryAutoSync();
+    }
+  }, []);
 
   useEffect(() => {
     return subscribe((msg) => {
@@ -200,11 +249,16 @@ export function PatientHomePage() {
       },
     ];
     if (activeCase.hospital) {
+      const hospLabel =
+        activeCase.hospital.is_simulated &&
+        !activeCase.hospital.name.toLowerCase().includes("simulated")
+          ? `${activeCase.hospital.name} (Simulated)`
+          : activeCase.hospital.name;
       list.push({
         id: "hospital",
         lat: activeCase.hospital.lat,
         lng: activeCase.hospital.lng,
-        label: activeCase.hospital.name,
+        label: hospLabel,
         color: "navy",
       });
     }

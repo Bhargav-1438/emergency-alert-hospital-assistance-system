@@ -85,10 +85,33 @@ export function EmergencyMap({
     }
   }, [markers, routeGeoJson]);
 
+  const hasSimulatedHospital = markers.some(
+    (m) => m.id === "hospital" && m.label.toLowerCase().includes("simulated"),
+  );
+  const hasAmbulance = markers.some((m) => m.id === "ambulance");
+
   return (
-    <div
-      ref={containerRef}
-      className={`w-full overflow-hidden rounded-card border border-slate-200 ${heightClass}`}
-    />
+    <div className="space-y-1.5">
+      <div
+        ref={containerRef}
+        className={`w-full overflow-hidden rounded-card border border-slate-200 ${heightClass}`}
+      />
+      <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-[#DC2626]" />
+          Patient / Incident
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-[#0F4C81]" />
+          {hasSimulatedHospital ? "Hospital (Simulated)" : "Hospital"}
+        </span>
+        {hasAmbulance && (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-2.5 w-2.5 rounded-full bg-[#D97706]" />
+            Ambulance
+          </span>
+        )}
+      </div>
+    </div>
   );
 }

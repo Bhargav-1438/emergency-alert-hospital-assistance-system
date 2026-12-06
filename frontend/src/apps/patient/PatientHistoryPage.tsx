@@ -93,11 +93,16 @@ export function PatientHistoryPage() {
       },
     ];
     if (selected.hospital) {
+      const hospLabel =
+        selected.hospital.is_simulated &&
+        !selected.hospital.name.toLowerCase().includes("simulated")
+          ? `${selected.hospital.name} (Simulated)`
+          : selected.hospital.name;
       list.push({
         id: "hospital",
         lat: selected.hospital.lat,
         lng: selected.hospital.lng,
-        label: selected.hospital.name,
+        label: hospLabel,
         color: "navy",
       });
     }
@@ -182,7 +187,7 @@ export function PatientHistoryPage() {
                   <h2 className="mb-3 font-display text-sm font-bold text-slate-900">
                     Event Timeline
                   </h2>
-                  <CaseTimeline events={events} />
+                  <CaseTimeline events={events} locationSource={selected.location_source} />
                 </div>
 
                 <div className="rounded-card border border-slate-200 bg-white p-4">
