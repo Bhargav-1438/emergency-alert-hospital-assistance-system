@@ -196,9 +196,8 @@ async def test_e2e_cross_role_rbac_boundaries():
 
 
 def test_e2e_websocket_live_broadcast_and_reconnect():
-    """Scenario 12: Verify WS connects, receives broadcast, and reconnects cleanly."""
+    """Scenario 12: Verify first-message WS auth, auth.ok, and reconnect cleanly."""
     with TestClient(app) as client:
-        # Obtain real JWT via /api/v1/auth/login
         r_login = client.post(
             "/api/v1/auth/login",
             json={"email": "admin@sim.csp.local", "password": "DevPassword!123"},
@@ -206,10 +205,15 @@ def test_e2e_websocket_live_broadcast_and_reconnect():
         assert r_login.status_code == 200
         token = r_login.json()["access_token"]
 
-        with client.websocket_connect(f"/api/v1/ws?token={token}") as ws1:
+        with client.websocket_connect("/api/v1/ws") as ws1:
+            ws1.send_json({"type": "auth", "token": token})
+            assert ws1.receive_json() == {"event": "auth.ok"}
             ws1.send_text("pong")
+
         # Reconnect after disconnect
-        with client.websocket_connect(f"/api/v1/ws?token={token}") as ws2:
+        with client.websocket_connect("/api/v1/ws") as ws2:
+            ws2.send_json({"type": "auth", "token": token})
+            assert ws2.receive_json() == {"event": "auth.ok"}
             ws2.send_text("pong")
 
 

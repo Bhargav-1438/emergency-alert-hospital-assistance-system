@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, select, update
 from starlette.websockets import WebSocketDisconnect
 
+from app.api.v1 import ws as ws_module
 from app.core.database import AsyncSessionLocal, engine
 from app.core.security import create_access_token
 from app.main import app
@@ -20,11 +21,13 @@ from app.models import (
     CaseEvent,
     CaseStatus,
     Hospital,
+    Patient,
     User,
     UserRole,
 )
 from app.seed.dev_seed import DEV_SIM_DEVICE_KEY, DEV_SIM_DEVICE_UID
 from app.services.watchdog import escalate_timed_out_cases
+from app.services.ws_manager import ws_manager
 
 
 async def _cleanup_case_by_event(event_id: str) -> None:
@@ -216,24 +219,115 @@ async def test_audit_concurrent_event_deduplication():
 
 
 @pytest.mark.asyncio
-async def test_audit_websocket_authorization_boundaries():
-    """Verify WS rejects invalid JWT and scopes valid roles to authorized rooms."""
+async def test_audit_websocket_authorization_boundaries(monkeypatch):
+    """Verify first-message WS auth, timeouts, inactive users, and role-scoped rooms."""
     async with AsyncSessionLocal() as db:
         patient_user = (
             await db.execute(select(User).where(User.email == "patient.demo@sim.csp.local"))
         ).scalar_one()
+        patient_rec = (
+            await db.execute(select(Patient).where(Patient.user_id == patient_user.id))
+        ).scalar_one()
+        hospital_user = (
+            await db.execute(select(User).where(User.email == "er.gunturgeneral@sim.csp.local"))
+        ).scalar_one()
+        driver_user = (
+            await db.execute(select(User).where(User.email == "driver.101@sim.csp.local"))
+        ).scalar_one()
+        admin_user = (
+            await db.execute(select(User).where(User.email == "admin@sim.csp.local"))
+        ).scalar_one()
+
         patient_token = create_access_token(str(patient_user.id), patient_user.role.value)
+        expired_token = create_access_token(
+            str(patient_user.id), patient_user.role.value, expires_minutes=-5
+        )
+        hospital_token = create_access_token(
+            str(hospital_user.id),
+            hospital_user.role.value,
+            extra_claims={"hospital_id": str(hospital_user.hospital_id)},
+        )
+        driver_token = create_access_token(str(driver_user.id), driver_user.role.value)
+        admin_token = create_access_token(str(admin_user.id), admin_user.role.value)
+
+    monkeypatch.setattr(ws_module, "WS_AUTH_TIMEOUT_SECONDS", 0.15)
 
     def _run_ws_checks() -> None:
         with TestClient(app) as client:
-            with (
-                pytest.raises(WebSocketDisconnect) as exc_info,
-                client.websocket_connect("/api/v1/ws?token=invalid.jwt.token"),
-            ):
-                pass
-            assert exc_info.value.code == 1008
+            # 1. Invalid JWT rejected with 1008
+            with client.websocket_connect("/api/v1/ws") as ws:
+                ws.send_json({"type": "auth", "token": "invalid.jwt.token"})
+                with pytest.raises(WebSocketDisconnect) as exc_invalid:
+                    ws.receive_json()
+                assert exc_invalid.value.code == 1008
 
-            with client.websocket_connect(f"/api/v1/ws?token={patient_token}") as ws:
-                ws.send_text("pong")
+            # 2. Expired JWT rejected with 1008
+            with client.websocket_connect("/api/v1/ws") as ws:
+                ws.send_json({"type": "auth", "token": expired_token})
+                with pytest.raises(WebSocketDisconnect) as exc_expired:
+                    ws.receive_json()
+                assert exc_expired.value.code == 1008
+
+            # 3. Malformed auth message (non-JSON & wrong type) rejected with 1008
+            with client.websocket_connect("/api/v1/ws") as ws:
+                ws.send_text("not-json")
+                with pytest.raises(WebSocketDisconnect) as exc_nonjson:
+                    ws.receive_json()
+                assert exc_nonjson.value.code == 1008
+
+            with client.websocket_connect("/api/v1/ws") as ws:
+                ws.send_json({"type": "ping"})
+                with pytest.raises(WebSocketDisconnect) as exc_badtype:
+                    ws.receive_json()
+                assert exc_badtype.value.code == 1008
+
+            # 4. Missing auth / timeout rejected with 1008 & zero rooms registered
+            with client.websocket_connect("/api/v1/ws") as ws:
+                assert sum(len(s) for s in ws_manager._rooms.values()) == 0
+                with pytest.raises(WebSocketDisconnect) as exc_timeout:
+                    ws.receive_json()
+                assert exc_timeout.value.code == 1008
+
+            # 5. Valid first-message auth registers role-scoped rooms only after auth.ok
+            role_checks = [
+                (patient_token, f"patient:{patient_rec.id}"),
+                (hospital_token, f"hospital:{hospital_user.hospital_id}"),
+                (driver_token, f"driver:{driver_user.id}"),
+                (admin_token, "admin:all"),
+            ]
+            for tok, expected_room in role_checks:
+                with client.websocket_connect("/api/v1/ws") as ws:
+                    assert expected_room not in ws_manager._rooms
+                    ws.send_json({"type": "auth", "token": tok})
+                    ack = ws.receive_json()
+                    assert ack == {"event": "auth.ok"}
+                    assert expected_room in ws_manager._rooms
+                    ws.send_text("pong")
 
     await asyncio.to_thread(_run_ws_checks)
+    await engine.dispose()
+
+    # 6. Inactive user rejected with 1008
+    try:
+        async with AsyncSessionLocal() as db:
+            await db.execute(
+                update(User).where(User.id == driver_user.id).values(is_active=False)
+            )
+            await db.commit()
+        await engine.dispose()
+
+        def _check_inactive() -> None:
+            with TestClient(app) as client, client.websocket_connect("/api/v1/ws") as ws:
+                ws.send_json({"type": "auth", "token": driver_token})
+                with pytest.raises(WebSocketDisconnect) as exc_inactive:
+                    ws.receive_json()
+                assert exc_inactive.value.code == 1008
+
+        await asyncio.to_thread(_check_inactive)
+        await engine.dispose()
+    finally:
+        async with AsyncSessionLocal() as db:
+            await db.execute(
+                update(User).where(User.id == driver_user.id).values(is_active=True)
+            )
+            await db.commit()

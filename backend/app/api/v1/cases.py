@@ -48,8 +48,13 @@ async def _authorize_case_access(
     db: AsyncSession,
     case_id: uuid.UUID,
     user: User,
+    *,
+    for_update: bool = False,
 ) -> Case:
-    case_res = await db.execute(select(Case).where(Case.id == case_id))
+    stmt = select(Case).where(Case.id == case_id)
+    if for_update:
+        stmt = stmt.with_for_update()
+    case_res = await db.execute(stmt)
     case = case_res.scalar_one_or_none()
     if case is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found.")
@@ -184,7 +189,7 @@ async def cancel_case_as_false_alarm(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> CaseDetailResponse:
     """Allow the patient to cancel an active pre-arrival case as FALSE_ALARM."""
-    case = await _authorize_case_access(db, case_id, current_user)
+    case = await _authorize_case_access(db, case_id, current_user, for_update=True)
     if case.status in NON_CANCELLABLE_STATUSES:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -197,7 +202,9 @@ async def cancel_case_as_false_alarm(
 
     if case.ambulance_id is not None:
         amb = (
-            await db.execute(select(Ambulance).where(Ambulance.id == case.ambulance_id))
+            await db.execute(
+                select(Ambulance).where(Ambulance.id == case.ambulance_id).with_for_update()
+            )
         ).scalar_one_or_none()
         if amb is not None:
             amb.status = AmbulanceStatus.AVAILABLE

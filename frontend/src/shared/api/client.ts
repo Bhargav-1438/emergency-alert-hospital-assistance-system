@@ -1,4 +1,12 @@
-const API_BASE = "/api/v1";
+function resolveApiBase(): string {
+  const raw = (import.meta.env.VITE_API_BASE_URL ?? "").trim().replace(/\/+$/, "");
+  if (!raw) {
+    return "/api/v1";
+  }
+  return raw.endsWith("/api/v1") ? raw : `${raw}/api/v1`;
+}
+
+export const API_BASE = resolveApiBase();
 const TOKEN_KEY = "csp_access_token";
 
 export class ApiError extends Error {

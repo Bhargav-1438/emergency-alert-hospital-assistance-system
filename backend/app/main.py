@@ -21,7 +21,8 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Start and gracefully stop background asyncio watchdog tasks."""
+    """Validate production safety and manage background asyncio watchdog tasks."""
+    get_settings().validate_production_safety()
     stop_event = asyncio.Event()
     watchdog_task = asyncio.create_task(watchdog_loop(stop_event))
     try:

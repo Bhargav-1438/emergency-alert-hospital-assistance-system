@@ -100,7 +100,7 @@ async def find_nearest_available_ambulance(
     lat: float,
     lng: float,
 ) -> Ambulance | None:
-    """Select the nearest AVAILABLE ambulance via PostGIS. Never returns unavailable units."""
+    """Select and row-lock the nearest AVAILABLE ambulance via PostGIS SKIP LOCKED."""
     point = make_wkt_point(lat, lng)
     stmt = (
         select(Ambulance)
@@ -110,6 +110,7 @@ async def find_nearest_available_ambulance(
             func.ST_Distance(Ambulance.current_location, point),
         )
         .limit(1)
+        .with_for_update(skip_locked=True)
     )
     result = await db.execute(stmt)
     return result.scalar_one_or_none()

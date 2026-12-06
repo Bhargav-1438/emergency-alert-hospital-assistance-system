@@ -127,7 +127,7 @@ async def accept_case_endpoint(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> HospitalAcceptResponse:
     """Accept a notified emergency case and auto-dispatch the nearest available ambulance."""
-    res = await db.execute(select(Case).where(Case.id == case_id))
+    res = await db.execute(select(Case).where(Case.id == case_id).with_for_update())
     case = res.scalar_one_or_none()
     if case is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found.")
@@ -161,7 +161,7 @@ async def decline_case_endpoint(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> HospitalDeclineResponse:
     """Decline a notified emergency case and immediately escalate to the next nearest hospital."""
-    res = await db.execute(select(Case).where(Case.id == case_id))
+    res = await db.execute(select(Case).where(Case.id == case_id).with_for_update())
     case = res.scalar_one_or_none()
     if case is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found.")
@@ -207,7 +207,7 @@ async def update_hospital_case_status(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> HospitalAcceptResponse:
     """Allow hospital staff to close an AT_HOSPITAL case or mark pre-arrival FALSE_ALARM."""
-    res = await db.execute(select(Case).where(Case.id == case_id))
+    res = await db.execute(select(Case).where(Case.id == case_id).with_for_update())
     case = res.scalar_one_or_none()
     if case is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found.")
@@ -238,7 +238,9 @@ async def update_hospital_case_status(
 
     if case.ambulance_id is not None:
         amb = (
-            await db.execute(select(Ambulance).where(Ambulance.id == case.ambulance_id))
+            await db.execute(
+                select(Ambulance).where(Ambulance.id == case.ambulance_id).with_for_update()
+            )
         ).scalar_one_or_none()
         if amb is not None:
             amb.status = AmbulanceStatus.AVAILABLE

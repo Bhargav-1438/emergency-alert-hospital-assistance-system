@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { getStoredToken } from "../api/client";
+import { getStoredToken, setStoredToken } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import type { WsEnvelope } from "../types/api";
 
@@ -24,6 +24,30 @@ const WsContext = createContext<WsContextValue>({
   lastEvent: null,
   subscribe: () => () => {},
 });
+
+function resolveWsUrl(): string {
+  const rawWs = (import.meta.env.VITE_WS_BASE_URL ?? "").trim().replace(/\/+$/, "");
+  const rawApi = (import.meta.env.VITE_API_BASE_URL ?? "").trim().replace(/\/+$/, "");
+
+  if (rawWs) {
+    const normalized = rawWs
+      .replace(/^https:\/\//i, "wss://")
+      .replace(/^http:\/\//i, "ws://")
+      .replace(/\/api\/v1(\/ws)?$/i, "");
+    return `${normalized}/api/v1/ws`;
+  }
+
+  if (rawApi) {
+    const normalized = rawApi
+      .replace(/^https:\/\//i, "wss://")
+      .replace(/^http:\/\//i, "ws://")
+      .replace(/\/api\/v1$/i, "");
+    return `${normalized}/api/v1/ws`;
+  }
+
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/api/v1/ws`;
+}
 
 export function WebSocketProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
@@ -52,22 +76,25 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
     let hasConnectedOnce = false;
 
     const connect = () => {
-      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const wsUrl = `${protocol}//${window.location.host}/api/v1/ws?token=${encodeURIComponent(token)}`;
+      const wsUrl = resolveWsUrl();
       ws = new WebSocket(wsUrl);
 
       ws.onopen = () => {
-        attempt = 0;
-        setConnected(true);
-        if (hasConnectedOnce) {
-          listenersRef.current.forEach((fn) => fn({ event: "ws.reconnected" }));
-        }
-        hasConnectedOnce = true;
+        ws?.send(JSON.stringify({ type: "auth", token }));
       };
 
       ws.onmessage = (evt) => {
         try {
           const msg = JSON.parse(evt.data) as WsEnvelope;
+          if (msg.event === "auth.ok") {
+            attempt = 0;
+            setConnected(true);
+            if (hasConnectedOnce) {
+              listenersRef.current.forEach((fn) => fn({ event: "ws.reconnected" }));
+            }
+            hasConnectedOnce = true;
+            return;
+          }
           if (msg.event === "ping") {
             ws?.send("pong");
             return;
@@ -79,8 +106,14 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (evt) => {
         setConnected(false);
+        if (evt.code === 1008) {
+          closedByUser = true;
+          setStoredToken(null);
+          window.dispatchEvent(new Event("csp:unauthorized"));
+          return;
+        }
         if (!closedByUser) {
           const delay = Math.min(10000, 1000 * 2 ** attempt);
           attempt += 1;

@@ -215,11 +215,22 @@ async def update_driver_case_status(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> DriverCaseStatusResponse:
     """Advance an assigned case through EN_ROUTE -> ARRIVED -> AT_HOSPITAL."""
-    ambulance = await _get_driver_ambulance(db, current_user)
-    case_res = await db.execute(select(Case).where(Case.id == case_id))
+    # Consistent lock order: lock Case first, then Ambulance
+    case_res = await db.execute(select(Case).where(Case.id == case_id).with_for_update())
     case = case_res.scalar_one_or_none()
     if case is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found.")
+
+    amb_res = await db.execute(
+        select(Ambulance).where(Ambulance.driver_user_id == current_user.id).with_for_update()
+    )
+    ambulance = amb_res.scalar_one_or_none()
+    if ambulance is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No ambulance is assigned to this driver account.",
+        )
+
     if case.ambulance_id != ambulance.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -293,7 +304,16 @@ async def update_driver_availability(
             detail="Driver availability status must be AVAILABLE or OFFLINE.",
         )
 
-    ambulance = await _get_driver_ambulance(db, current_user)
+    amb_res = await db.execute(
+        select(Ambulance).where(Ambulance.driver_user_id == current_user.id).with_for_update()
+    )
+    ambulance = amb_res.scalar_one_or_none()
+    if ambulance is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No ambulance is assigned to this driver account.",
+        )
+
     active_case = (
         await db.execute(
             select(Case.id)

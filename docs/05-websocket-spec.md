@@ -1,7 +1,8 @@
 # 5. WebSocket Event Specification
 
-**Endpoint:** `wss://<host>/api/v1/ws?token=<jwt_access_token>`  
-**Implementation:** In-process FastAPI `ConnectionManager` (no Redis for prototype).  
+**Endpoint:** `wss://<host>/api/v1/ws`
+**Authentication:** First-message handshake within **5 seconds** of connection upgrade (`{"type": "auth", "token": "<jwt_access_token>"}`). On success, the server joins authorized rooms and sends `{"event": "auth.ok"}`; on timeout or invalid/expired/inactive credentials, the server closes with `1008` (`WS_1008_POLICY_VIOLATION`).
+**Implementation:** In-process FastAPI `ConnectionManager` (no Redis for prototype).
 **Heartbeat:** Server sends `ping` every `25s`; client responds with `pong` (or disconnects after `60s` timeout). Reconnecting clients should fetch `GET /api/v1/cases/{case_id}` to reconcile any missed events.
 
 ---

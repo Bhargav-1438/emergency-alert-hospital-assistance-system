@@ -21,7 +21,7 @@ def _create_engine():
             connect_args["statement_cache_size"] = 0
     return create_async_engine(
         settings.DATABASE_URL,
-        echo=settings.DEBUG,
+        echo=settings.DEBUG and settings.ENVIRONMENT.strip().lower() != "production",
         pool_pre_ping=True,
         connect_args=connect_args,
     )

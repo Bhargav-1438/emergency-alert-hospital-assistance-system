@@ -16,11 +16,19 @@ class ConnectionManager:
         self._rooms: dict[str, set[WebSocket]] = defaultdict(set)
         self._lock = asyncio.Lock()
 
-    async def connect(self, websocket: WebSocket, rooms: list[str]) -> None:
+    async def accept(self, websocket: WebSocket) -> None:
+        """Accept the WebSocket upgrade before authentication."""
         await websocket.accept()
+
+    async def join_rooms(self, websocket: WebSocket, rooms: list[str]) -> None:
+        """Register an authenticated socket in its authorized rooms."""
         async with self._lock:
             for room in rooms:
                 self._rooms[room].add(websocket)
+
+    async def connect(self, websocket: WebSocket, rooms: list[str]) -> None:
+        await self.accept(websocket)
+        await self.join_rooms(websocket, rooms)
 
     async def disconnect(self, websocket: WebSocket, rooms: list[str]) -> None:
         async with self._lock:

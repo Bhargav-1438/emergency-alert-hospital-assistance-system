@@ -1,11 +1,11 @@
-"""WebSocket endpoint (/api/v1/ws) with JWT room auto-subscription."""
+"""WebSocket endpoint (/api/v1/ws) with first-message JWT authentication."""
 
 import asyncio
 import contextlib
 import uuid
 
 import jwt
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from sqlalchemy import select
 
 from app.core.database import AsyncSessionLocal
@@ -14,6 +14,8 @@ from app.models import Patient, User, UserRole
 from app.services.ws_manager import ws_manager
 
 router = APIRouter(tags=["websocket"])
+
+WS_AUTH_TIMEOUT_SECONDS = 5.0
 
 
 async def _resolve_user_rooms(user_id: uuid.UUID) -> tuple[User | None, list[str]]:
@@ -39,25 +41,48 @@ async def _resolve_user_rooms(user_id: uuid.UUID) -> tuple[User | None, list[str
         return user, rooms
 
 
+async def _close_policy_violation(websocket: WebSocket) -> None:
+    with contextlib.suppress(WebSocketDisconnect, RuntimeError, OSError):
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+
+
 @router.websocket("/ws")
-async def websocket_endpoint(
-    websocket: WebSocket,
-    token: str = Query(...),
-) -> None:
-    """Authenticate JWT and join authorized role-scoped WebSocket rooms."""
+async def websocket_endpoint(websocket: WebSocket) -> None:
+    """Accept WS, authenticate via first JSON frame within 5s, and join authorized rooms."""
+    await ws_manager.accept(websocket)
+
     try:
-        payload = decode_access_token(token)
+        auth_msg = await asyncio.wait_for(
+            websocket.receive_json(),
+            timeout=WS_AUTH_TIMEOUT_SECONDS,
+        )
+    except (TimeoutError, WebSocketDisconnect, ValueError, RuntimeError):
+        await _close_policy_violation(websocket)
+        return
+
+    if (
+        not isinstance(auth_msg, dict)
+        or auth_msg.get("type") != "auth"
+        or not isinstance(auth_msg.get("token"), str)
+        or not auth_msg["token"].strip()
+    ):
+        await _close_policy_violation(websocket)
+        return
+
+    try:
+        payload = decode_access_token(auth_msg["token"])
         user_id = uuid.UUID(str(payload["sub"]))
     except (jwt.PyJWTError, KeyError, ValueError):
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        await _close_policy_violation(websocket)
         return
 
     user, rooms = await _resolve_user_rooms(user_id)
     if user is None or not rooms:
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        await _close_policy_violation(websocket)
         return
 
-    await ws_manager.connect(websocket, rooms)
+    await ws_manager.join_rooms(websocket, rooms)
+    await websocket.send_json({"event": "auth.ok"})
 
     async def _heartbeat() -> None:
         while True:
@@ -67,7 +92,6 @@ async def websocket_endpoint(
     heartbeat_task = asyncio.create_task(_heartbeat())
     try:
         while True:
-            # Keep connection alive and consume client pong/keepalive messages
             await websocket.receive_text()
     except WebSocketDisconnect:
         pass
