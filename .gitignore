@@ -37,3 +37,7 @@ Thumbs.db
 
 # TypeScript build cache
 *.tsbuildinfo
+
+# PlatformIO / Firmware secrets & build artifacts
+firmware/.pio/
+firmware/include/secrets.h

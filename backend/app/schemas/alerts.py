@@ -21,6 +21,17 @@ class DeviceAlertRequest(BaseModel):
     gps_lng: float | None = Field(default=None, ge=-180.0, le=180.0)
 
 
+class SimulatedDeviceAlertRequest(BaseModel):
+    event_id: str = Field(min_length=1, max_length=128)
+    triggered_at: datetime
+    impact_g: float = Field(ge=0.0)
+    immobility_seconds: int = Field(default=0, ge=0)
+    heart_rate_bpm: int | None = Field(default=None, ge=25, le=250)
+    spo2_pct: float | None = Field(default=None, ge=50.0, le=100.0)
+    gps_lat: float | None = Field(default=None, ge=-90.0, le=90.0)
+    gps_lng: float | None = Field(default=None, ge=-180.0, le=180.0)
+
+
 class ManualSosRequest(BaseModel):
     event_id: str = Field(min_length=1, max_length=128)
     lat: float | None = Field(default=None, ge=-90.0, le=90.0)

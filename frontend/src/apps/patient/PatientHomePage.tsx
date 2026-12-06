@@ -30,6 +30,7 @@ import type {
 } from "../../shared/types/api";
 import { useWebSocket } from "../../shared/ws/WebSocketProvider";
 import { PatientNav } from "./PatientNav";
+import { WristbandSimulatorCard } from "./WristbandSimulatorCard";
 
 const TERMINAL_STATUSES = new Set(["CLOSED", "FALSE_ALARM"]);
 
@@ -378,6 +379,14 @@ export function PatientHomePage() {
                 </div>
               )}
             </div>
+
+            {/* Interactive Wristband Simulation */}
+            <WristbandSimulatorCard
+              devices={devices}
+              hasActiveCase={activeCase !== null}
+              currentCoords={currentCoords}
+              onAlertAcknowledged={loadData}
+            />
 
             {/* Manual SOS Card */}
             {!activeCase && (

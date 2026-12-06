@@ -86,3 +86,42 @@ export function registerPatientDevice(payload: {
     body: JSON.stringify({ firmware_version: "sim-0.1", ...payload }),
   });
 }
+
+export function simulateDeviceTelemetry(
+  deviceUid: string,
+  payload: {
+    recorded_at: string;
+    accel_magnitude_g: number | null;
+    is_immobile: boolean;
+    heart_rate_bpm: number | null;
+    spo2_pct: number | null;
+    vitals_is_simulated: boolean;
+    gps_lat?: number | null;
+    gps_lng?: number | null;
+    battery_pct?: number | null;
+  },
+): Promise<{ status: string; device_uid: string; vitals_is_simulated: boolean }> {
+  return apiRequest(`/devices/${encodeURIComponent(deviceUid)}/simulate-telemetry`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function simulateDeviceAlert(
+  deviceUid: string,
+  payload: {
+    event_id: string;
+    triggered_at: string;
+    impact_g: number;
+    immobility_seconds: number;
+    heart_rate_bpm: number | null;
+    spo2_pct: number | null;
+    gps_lat?: number | null;
+    gps_lng?: number | null;
+  },
+): Promise<AlertAckResponse> {
+  return apiRequest<AlertAckResponse>(`/devices/${encodeURIComponent(deviceUid)}/simulate-alert`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}

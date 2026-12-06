@@ -280,3 +280,68 @@ async def test_simulator_retryable_503_vs_non_retryable_4xx():
         await sim_422.flush_alert_queue(max_retries=3, retry_delay=0.01)
     assert exc_info_422.value.status_code == 422
     assert mock_client_422.post.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_e2e_patient_mediated_wristband_simulation():
+    """Patient-authenticated wristband simulation uses real ingest_device_alert contract without X-Device-Key."""
+    event_id = f"e2e_sim_mediated_{uuid.uuid4().hex}"
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with AsyncSessionLocal() as db:
+            patient_user = (
+                await db.execute(select(User).where(User.email == "patient.demo@sim.csp.local"))
+            ).scalar_one()
+            patient_token = create_access_token(str(patient_user.id), patient_user.role.value)
+
+        headers = {"Authorization": f"Bearer {patient_token}"}
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r_tel = await client.post(
+                f"/api/v1/devices/{DEV_SIM_DEVICE_UID}/simulate-telemetry",
+                json={
+                    "recorded_at": datetime.now(UTC).isoformat(),
+                    "accel_magnitude_g": 4.9,
+                    "is_immobile": False,
+                    "heart_rate_bpm": 135,
+                    "spo2_pct": 98.0,
+                    "vitals_is_simulated": True,
+                    "gps_lat": 16.3067,
+                    "gps_lng": 80.4365,
+                    "battery_pct": 88,
+                },
+                headers=headers,
+            )
+            assert r_tel.status_code == 202
+            assert r_tel.json()["vitals_is_simulated"] is True
+
+            payload = {
+                "event_id": event_id,
+                "triggered_at": datetime.now(UTC).isoformat(),
+                "impact_g": 4.9,
+                "immobility_seconds": 4,
+                "heart_rate_bpm": 135,
+                "spo2_pct": 98.0,
+                "gps_lat": 16.3067,
+                "gps_lng": 80.4365,
+            }
+            r_alert = await client.post(
+                f"/api/v1/devices/{DEV_SIM_DEVICE_UID}/simulate-alert",
+                json=payload,
+                headers=headers,
+            )
+            assert r_alert.status_code == 201
+            body = r_alert.json()
+            assert body["ack_status"] == "ACKNOWLEDGED"
+            assert body["deduplicated"] is False
+            assert body["trigger_type"] == "WRISTBAND_IMPACT"
+
+            r_dup = await client.post(
+                f"/api/v1/devices/{DEV_SIM_DEVICE_UID}/simulate-alert",
+                json=payload,
+                headers=headers,
+            )
+            assert r_dup.status_code == 200
+            assert r_dup.json()["deduplicated"] is True
+            assert r_dup.json()["case_id"] == body["case_id"]
+    finally:
+        await _cleanup_case_by_event(event_id)

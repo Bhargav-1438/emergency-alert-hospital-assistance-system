@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,7 +11,12 @@ from app.api.deps import get_authenticated_device, require_roles
 from app.core.database import get_db
 from app.core.security import generate_device_api_key
 from app.models import Case, CaseStatus, Device, DeviceTelemetry, Hospital, Patient, User, UserRole
-from app.schemas.alerts import DeviceActiveCaseResponse
+from app.schemas.alerts import (
+    AlertAckResponse,
+    DeviceActiveCaseResponse,
+    DeviceAlertRequest,
+    SimulatedDeviceAlertRequest,
+)
 from app.schemas.patients import (
     DeviceRegisterRequest,
     DeviceRegisterResponse,
@@ -19,6 +24,7 @@ from app.schemas.patients import (
     DeviceTelemetryRequest,
     DeviceTelemetryResponse,
 )
+from app.services.alert_engine import ingest_device_alert
 from app.services.dispatch_engine import make_wkt_point
 
 router = APIRouter(prefix="/devices", tags=["devices"])
@@ -178,3 +184,105 @@ async def get_device_active_case(
         hospital_is_simulated=hospital_is_simulated,
         estimated_arrival_at=case.estimated_arrival_at,
     )
+
+
+async def _get_owned_active_device(
+    device_uid: str,
+    current_user: User,
+    db: AsyncSession,
+) -> Device:
+    patient_id = (
+        await db.execute(select(Patient.id).where(Patient.user_id == current_user.id))
+    ).scalar_one_or_none()
+    if patient_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Patient profile not found.",
+        )
+
+    dev_res = await db.execute(
+        select(Device).where(
+            Device.device_uid == device_uid,
+            Device.patient_id == patient_id,
+            Device.is_active.is_(True),
+        )
+    )
+    device = dev_res.scalar_one_or_none()
+    if device is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Active wristband not found for this patient.",
+        )
+    return device
+
+
+@router.post(
+    "/{device_uid}/simulate-telemetry",
+    response_model=DeviceTelemetryResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def simulate_device_telemetry(
+    device_uid: str,
+    payload: DeviceTelemetryRequest,
+    current_user: Annotated[User, Depends(require_roles(UserRole.PATIENT))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> DeviceTelemetryResponse:
+    """Patient-authenticated backend-mediated telemetry simulation (no X-Device-Key in browser)."""
+    device = await _get_owned_active_device(device_uid, current_user, db)
+    location = (
+        make_wkt_point(payload.gps_lat, payload.gps_lng)
+        if payload.gps_lat is not None and payload.gps_lng is not None
+        else None
+    )
+    row = DeviceTelemetry(
+        device_id=device.id,
+        recorded_at=payload.recorded_at,
+        accel_magnitude_g=payload.accel_magnitude_g,
+        is_immobile=payload.is_immobile,
+        heart_rate_bpm=payload.heart_rate_bpm,
+        spo2_pct=payload.spo2_pct,
+        vitals_is_simulated=True,
+        location=location,
+        battery_pct=payload.battery_pct,
+    )
+    db.add(row)
+    device.last_seen_at = datetime.now(UTC)
+    if payload.battery_pct is not None:
+        device.battery_pct = payload.battery_pct
+    await db.commit()
+    return DeviceTelemetryResponse(
+        status="RECORDED",
+        device_uid=device.device_uid,
+        vitals_is_simulated=True,
+    )
+
+
+@router.post(
+    "/{device_uid}/simulate-alert",
+    response_model=AlertAckResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def simulate_device_alert(
+    device_uid: str,
+    payload: SimulatedDeviceAlertRequest,
+    response: Response,
+    current_user: Annotated[User, Depends(require_roles(UserRole.PATIENT))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> AlertAckResponse:
+    """Patient-authenticated backend-mediated wristband alert using the real ingest_device_alert contract."""
+    device = await _get_owned_active_device(device_uid, current_user, db)
+    device_payload = DeviceAlertRequest(
+        event_id=payload.event_id,
+        device_uid=device.device_uid,
+        triggered_at=payload.triggered_at,
+        impact_g=payload.impact_g,
+        immobility_seconds=payload.immobility_seconds,
+        heart_rate_bpm=payload.heart_rate_bpm,
+        spo2_pct=payload.spo2_pct,
+        vitals_is_simulated=True,
+        gps_lat=payload.gps_lat,
+        gps_lng=payload.gps_lng,
+    )
+    ack, created = await ingest_device_alert(db, device, device_payload)
+    response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+    return ack
